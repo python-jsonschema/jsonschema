@@ -30,9 +30,7 @@ SUPPORTED = [
     "3.15t",
     "3.15",
 ]
-# 3.15 is still a prerelease, so the non-test sessions run on the latest
-# stable interpreter until it's released.
-LATEST_STABLE = "3.14"
+LATEST_STABLE = SUPPORTED[-1].removesuffix("t")
 
 nox.options.default_venv_backend = "uv"
 nox.options.sessions = []

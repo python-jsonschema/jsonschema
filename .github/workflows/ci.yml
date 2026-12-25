@@ -51,10 +51,10 @@ jobs:
         posargs: [""]
         include:
           - os: ubuntu-latest
-            noxenv: "tests-3.14(format)"
+            noxenv: "tests-3.15(format)"
             posargs: coverage github
           - os: ubuntu-latest
-            noxenv: "tests-3.14(no-extras)"
+            noxenv: "tests-3.15(no-extras)"
             posargs: coverage github
         exclude:
           - os: macos-latest
