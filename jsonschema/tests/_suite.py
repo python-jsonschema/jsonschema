@@ -5,7 +5,6 @@ Python representations of the JSON Schema Test Suite tests.
 from __future__ import annotations
 
 from contextlib import suppress
-from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 import json
@@ -22,7 +21,6 @@ if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping, Sequence
 
     from referencing.jsonschema import Schema
-    import pyperf
 
 from jsonschema.validators import _VALIDATORS
 import jsonschema
@@ -54,13 +52,6 @@ def _find_suite():
 class Suite:
     _root: Path = field(factory=_find_suite)
 
-    def benchmark(self, runner: pyperf.Runner):  # pragma: no cover
-        for name, Validator in _VALIDATORS.items():
-            self.version(name=name).benchmark(
-                runner=runner,
-                Validator=Validator,
-            )
-
     def version(self, name) -> Version:
         Validator = _VALIDATORS[name]
         uri: str = Validator.ID_OF(Validator.META_SCHEMA)  # type: ignore[assignment]
@@ -83,10 +74,6 @@ class Version:
     _remotes: referencing.jsonschema.SchemaRegistry
 
     name: str
-
-    def benchmark(self, **kwargs):  # pragma: no cover
-        for case in self.cases():
-            case.benchmark(**kwargs)
 
     def cases(self) -> Iterable[_Case]:
         return self._cases_in(paths=self._path.glob("*.json"))
@@ -155,13 +142,6 @@ class _Case:
             for test in data.pop("tests")
         ]
         return cls(tests=tests, **data)
-
-    def benchmark(self, runner: pyperf.Runner, **kwargs):  # pragma: no cover
-        for test in self.tests:
-            runner.bench_func(
-                test.fully_qualified_name,
-                partial(test.validate_ignoring_errors, **kwargs),
-            )
 
 
 def remotes_in(
@@ -260,10 +240,6 @@ class _Test:
         if os.environ.get("JSON_SCHEMA_DEBUG", "0") != "0":  # pragma: no cover
             breakpoint()  # noqa: T100
         validator.validate(instance=self.data)
-
-    def validate_ignoring_errors(self, Validator):  # pragma: no cover
-        with suppress(jsonschema.ValidationError):
-            self.validate(Validator=Validator)
 
 
 def _someone_save_us_the_module_of_the_caller():

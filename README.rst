@@ -108,10 +108,14 @@ The tests live in the ``jsonschema.tests`` package.
 Benchmarks
 ----------
 
-``jsonschema``'s benchmarks make use of `pyperf <https://pyperf.readthedocs.io>`_.
+``jsonschema``'s benchmarks make use of `pytest-benchmark <https://pytest-benchmark.readthedocs.io>`_.
 Running them can be done via::
 
-      $ nox -s perf
+      $ nox -s bench-cpython
+
+or on PyPy via::
+
+      $ nox -s bench-pypy
 
 
 Community

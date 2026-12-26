@@ -6,9 +6,11 @@ See https://github.com/python-jsonschema/jsonschema/issues/1097.
 
 from itertools import cycle
 
+import pytest
+
 from jsonschema.validators import validator_for
 
-metaschemaish = {
+METASCHEMAISH = {
     "$id": "https://example.com/draft/2020-12/schema/strict",
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "$vocabulary": {
@@ -26,11 +28,10 @@ metaschemaish = {
 }
 
 
-def nested_schema(levels):
+def nested_schema(levels: int):
     """
-    Produce a schema which validates deeply nested objects and arrays.
+    Produce a schema validating deeply nested objects.
     """
-
     names = cycle(["foo", "bar", "baz", "quux", "spam", "eggs"])
     schema = {"type": "object", "properties": {"ham": {"type": "string"}}}
     for _, name in zip(range(levels - 1), names):
@@ -38,19 +39,15 @@ def nested_schema(levels):
     return schema
 
 
-validator = validator_for(metaschemaish)(metaschemaish)
+@pytest.fixture(scope="module")
+def validator():
+    return validator_for(METASCHEMAISH)(METASCHEMAISH)
 
-if __name__ == "__main__":
-    from pyperf import Runner
 
-    runner = Runner()
-
-    not_nested = nested_schema(levels=1)
-    runner.bench_func("not nested", lambda: validator.is_valid(not_nested))
-
-    for levels in range(1, 11, 3):
-        schema = nested_schema(levels=levels)
-        runner.bench_func(
-            f"nested * {levels}",
-            lambda schema=schema: validator.is_valid(schema),
-        )
+@pytest.mark.parametrize("levels", [1, 4, 7, 10])
+def bench_nested_schema(benchmark, validator, levels):
+    """
+    Benchmark ``unevaluatedProperties`` scaling with schema nesting.
+    """
+    schema = nested_schema(levels)
+    assert benchmark(validator.is_valid, schema)

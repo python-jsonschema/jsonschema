@@ -80,7 +80,7 @@ Source = "https://github.com/python-jsonschema/jsonschema"
 
 [dependency-groups]
 test = ["virtue", "jsonpath-ng"]
-benchmarks = ["pyperf"]
+benchmarks = ["pytest-benchmark"]
 docs = [
   "furo",
   "lxml",
