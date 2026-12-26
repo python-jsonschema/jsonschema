@@ -236,7 +236,7 @@ def create(
         ID_OF = staticmethod(id_of)
 
         _APPLICABLE_VALIDATORS = applicable_validators
-        _validators = field(init=False, repr=False, eq=False)
+        _validators = field(init=False, default=None, repr=False, eq=False)
 
         schema: referencing.jsonschema.Schema = field(repr=reprlib.repr)
         _ref_resolver = field(default=None, repr=False, alias="resolver")
@@ -301,21 +301,13 @@ def create(
                 self._resolver = registry.resolver_with_root(resource)
                 self._ref_cache = {}
 
-            if self.schema is True or self.schema is False:
-                self._validators = []
-            else:
-                self._validators = [
-                    (self.VALIDATORS[k], k, v)
-                    for k, v in applicable_validators(self.schema)
-                    if k in self.VALIDATORS
-                ]
-
             # REMOVEME: Legacy ref resolution state management.
-            push_scope = getattr(self._ref_resolver, "push_scope", None)
-            if push_scope is not None:
-                id = id_of(self.schema)
-                if id is not None:
-                    push_scope(id)
+            if self._ref_resolver is not None:
+                push_scope = getattr(self._ref_resolver, "push_scope", None)
+                if push_scope is not None:
+                    id = id_of(self.schema)
+                    if id is not None:
+                        push_scope(id)
 
         @classmethod
         def check_schema(cls, schema, format_checker=_UNSET):
@@ -352,7 +344,11 @@ def create(
 
         def evolve(self, **changes):
             schema = changes.setdefault("schema", self.schema)
-            NewValidator = validator_for(schema, default=self.__class__)
+            NewValidator = (
+                self.__class__
+                if schema is True or schema is False or "$schema" not in schema
+                else validator_for(schema, default=self.__class__)
+            )
 
             for attr_name, init_name in evolve_fields:
                 if init_name not in changes:
@@ -378,7 +374,18 @@ def create(
                     if k in self.VALIDATORS
                 ]
             else:
-                _schema, validators = self.schema, self._validators
+                _schema = self.schema
+                validators = self._validators
+                if validators is None:
+                    validators = self._validators = (
+                        []
+                        if _schema is True or _schema is False
+                        else [
+                            (self.VALIDATORS[k], k, v)
+                            for k, v in applicable_validators(_schema)
+                            if k in self.VALIDATORS
+                        ]
+                    )
 
             if _schema is True:
                 return
@@ -429,20 +436,57 @@ def create(
                 )
                 return
 
-            if self._ref_resolver is not None:
+            if (
+                self._ref_resolver is None
+                and self.__class__ is Validator
+                and "$schema" not in schema
+            ):
+                evolved = None
+                validators = self.VALIDATORS
+            elif self._ref_resolver is not None:
                 evolved = self.evolve(schema=schema)
+                validators = evolved.VALIDATORS
             else:
                 if resolver is None:
-                    resolver = self._resolver.in_subresource(
-                        specification.create_resource(schema),
-                    )
+                    if (
+                        id_key is not None
+                        and (not id_key or id_key in schema)
+                        and spec_id_of(schema) is not None
+                    ):
+                        resolver = self._resolver.in_subresource(
+                            specification.create_resource(schema),
+                        )
+                    else:
+                        resolver = self._resolver
                 evolved = self.evolve(schema=schema, _resolver=resolver)
                 evolved._ref_cache = self._ref_cache
+                validators = evolved.VALIDATORS
 
             for k, v in applicable_validators(schema):
-                validator = evolved.VALIDATORS.get(k)
-                if validator is None:
+                if k not in validators:
                     continue
+                validator = validators[k]
+
+                if evolved is None:
+                    if resolver is None:
+                        if (
+                            id_key is not None
+                            and (not id_key or id_key in schema)
+                            and spec_id_of(schema) is not None
+                        ):
+                            resolver = self._resolver.in_subresource(
+                                specification.create_resource(schema),
+                            )
+                        else:
+                            resolver = self._resolver
+                    evolved = _new(Validator)
+                    evolved.schema = schema
+                    evolved._ref_resolver = None
+                    evolved.format_checker = self.format_checker
+                    evolved._registry = self._registry
+                    evolved._resolver = resolver
+                    evolved._ref_cache = self._ref_cache
+                    evolved._validators = None
 
                 errors = validator(evolved, v, instance, schema) or ()
                 for error in errors:
@@ -538,6 +582,17 @@ def create(
 
             error = next(self.iter_errors(instance), None)
             return error is None
+
+    _new = object.__new__
+    spec_id_of = specification.id_of
+    if specification is referencing.Specification.OPAQUE:
+        id_key: str | None = None
+    elif spec_id_of({"$id": "x"}) is not None:
+        id_key = "$id"
+    elif spec_id_of({"id": "x"}) is not None:
+        id_key = "id"
+    else:
+        id_key = ""
 
     evolve_fields = [
         (field.name, field.alias) for field in fields(Validator) if field.init

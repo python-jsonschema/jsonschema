@@ -14,11 +14,11 @@ def ignore_ref_siblings(schema):
 
     Suitable for use with `create`'s ``applicable_validators`` argument.
     """
-    ref = schema.get("$ref")
-    if ref is not None:
-        return [("$ref", ref)]
-    else:
-        return schema.items()
+    if "$ref" in schema:
+        ref = schema["$ref"]
+        if ref is not None:
+            return (("$ref", ref),)
+    return schema.items()
 
 
 def dependencies_draft3(validator, dependencies, instance, schema):

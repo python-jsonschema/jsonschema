@@ -407,13 +407,19 @@ def oneOf(validator, oneOf, instance, schema):
 
 
 def not_(validator, not_schema, instance, schema):
-    if validator.evolve(schema=not_schema).is_valid(instance):
+    if not_schema is True or (
+        not_schema is not False
+        and next(validator.descend(instance, not_schema), None) is None
+    ):
         message = f"{instance!r} should not be valid under {not_schema!r}"
         yield ValidationError(message)
 
 
 def if_(validator, if_schema, instance, schema):
-    if validator.evolve(schema=if_schema).is_valid(instance):
+    if if_schema is True or (
+        if_schema is not False
+        and next(validator.descend(instance, if_schema), None) is None
+    ):
         if "then" in schema:
             then = schema["then"]
             yield from validator.descend(instance, then, schema_path="then")

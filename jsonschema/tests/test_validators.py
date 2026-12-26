@@ -2472,6 +2472,91 @@ class TestReferencing(TestCase):
         self.assertFalse(v2.is_valid(1))
         self.assertTrue(v2.is_valid("a"))
 
+    def test_not_and_if_with_subresource_id(self):
+        not_schema = {
+            "not": {
+                "$id": "https://example.com/not-sub",
+                "$defs": {"num": {"type": "integer"}},
+                "$ref": "#/$defs/num",
+            },
+        }
+        not_validator = validators.Draft202012Validator(not_schema)
+        self.assertFalse(not_validator.is_valid(1))
+        self.assertTrue(not_validator.is_valid("a"))
+
+        if_schema = {
+            "if": {
+                "$id": "https://example.com/if-sub",
+                "$defs": {"num": {"type": "integer"}},
+                "$ref": "#/$defs/num",
+            },
+            "then": {"minimum": 10},
+            "else": {"type": "string"},
+        }
+        if_validator = validators.Draft202012Validator(if_schema)
+        self.assertTrue(if_validator.is_valid(12))
+        self.assertFalse(if_validator.is_valid(5))
+        self.assertTrue(if_validator.is_valid("ok"))
+        self.assertFalse(if_validator.is_valid([]))
+
+    def test_iter_errors_on_descended_validator(self):
+        observed = []
+        in_hook = False
+
+        def inspect_validator(validator, value, instance, schema):
+            nonlocal in_hook
+            if in_hook:
+                return ()
+            in_hook = True
+            try:
+                # Calling iter_errors directly on the descended validator
+                # exercises lazy initialization of _validators.
+                observed.append(
+                    (
+                        validator.schema,
+                        validator.is_valid(instance),
+                    ),
+                )
+            finally:
+                in_hook = False
+            return ()
+
+        Custom = validators.extend(
+            validators.Draft202012Validator,
+            {"x-inspect": inspect_validator},
+        )
+        schema = {
+            "properties": {
+                "a": {"type": "integer", "x-inspect": True},
+            },
+        }
+        validator = Custom(schema)
+        self.assertEqual(list(validator.iter_errors({"a": 1})), [])
+        self.assertEqual(len(list(validator.iter_errors({"a": "nope"}))), 1)
+        self.assertEqual(
+            observed,
+            [
+                ({"type": "integer", "x-inspect": True}, True),
+                ({"type": "integer", "x-inspect": True}, False),
+            ],
+        )
+
+    def test_descend_switches_dialect_on_dollar_schema(self):
+        schema = {
+            "properties": {
+                "a": {
+                    "$schema": "http://json-schema.org/draft-04/schema#",
+                    "minimum": 10,
+                    "exclusiveMinimum": True,
+                },
+            },
+        }
+        validator = validators.Draft202012Validator(schema)
+        # Draft 4 treats boolean exclusiveMinimum as strict > minimum (10);
+        # Draft 2020-12 would not reject 10 under exclusiveMinimum=True.
+        self.assertFalse(validator.is_valid({"a": 10}))
+        self.assertTrue(validator.is_valid({"a": 11}))
+
 
 class TestRefResolver(TestCase):
     base_uri = ""
