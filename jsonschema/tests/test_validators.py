@@ -2411,6 +2411,67 @@ class TestReferencing(TestCase):
         self.assertFalse(validator.is_valid(1))
         self.assertTrue(validator.is_valid(1.5))
 
+    def test_dynamic_ref_cache_respects_dynamic_scope(self):
+        shared = {
+            "$id": "https://example.com/shared",
+            "$defs": {
+                "default": {"$dynamicAnchor": "node", "type": "boolean"},
+            },
+            "$dynamicRef": "#node",
+        }
+        schema = {
+            "$id": "https://example.com/root",
+            "type": "object",
+            "properties": {
+                "int_branch": {
+                    "$id": "https://example.com/ints",
+                    "$defs": {
+                        "node": {"$dynamicAnchor": "node", "type": "integer"},
+                    },
+                    "$ref": "https://example.com/shared",
+                },
+                "str_branch": {
+                    "$id": "https://example.com/strs",
+                    "$defs": {
+                        "node": {"$dynamicAnchor": "node", "type": "string"},
+                    },
+                    "$ref": "https://example.com/shared",
+                },
+            },
+        }
+        registry = referencing.Registry().with_resource(
+            "https://example.com/shared",
+            DRAFT202012.create_resource(shared),
+        )
+        validator = validators.Draft202012Validator(schema, registry=registry)
+        self.assertTrue(
+            validator.is_valid({"int_branch": 1, "str_branch": "a"}),
+        )
+        self.assertFalse(validator.is_valid({"int_branch": "a"}))
+        self.assertFalse(validator.is_valid({"str_branch": 1}))
+
+    def test_evolve_with_new_resolver_resets_ref_cache(self):
+        schema = {"$ref": "https://example.com/target"}
+        r1 = referencing.Registry().with_resource(
+            "https://example.com/target",
+            DRAFT202012.create_resource({"type": "integer"}),
+        )
+        r2 = referencing.Registry().with_resource(
+            "https://example.com/target",
+            DRAFT202012.create_resource({"type": "string"}),
+        )
+        v1 = validators.Draft202012Validator(schema, registry=r1)
+        self.assertTrue(v1.is_valid(1))
+        self.assertFalse(v1.is_valid("a"))
+
+        v2 = v1.evolve(
+            _resolver=r2.resolver_with_root(
+                DRAFT202012.create_resource(schema),
+            ),
+        )
+        self.assertFalse(v2.is_valid(1))
+        self.assertTrue(v2.is_valid("a"))
+
 
 class TestRefResolver(TestCase):
     base_uri = ""

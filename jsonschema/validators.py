@@ -16,7 +16,7 @@ import json
 import reprlib
 import warnings
 
-from attrs import define, field, fields
+from attrs import define, evolve as _evolve, field, fields
 from jsonschema_specifications import REGISTRY as SPECIFICATIONS
 from rpds import HashTrieMap
 import referencing.exceptions
@@ -33,9 +33,13 @@ from jsonschema import (
 )
 
 if TYPE_CHECKING:
+    from typing import Any
+
     from jsonschema.protocols import Validator
 
 _UNSET = _utils.Unset()
+_LATEST_REGISTRY = object()
+_MAX_REF_CACHE_SIZE = 4096
 
 _VALIDATORS: dict[str, Validator] = {}
 _META_SCHEMAS = _utils.URIDict()
@@ -249,6 +253,12 @@ def create(
             kw_only=True,
             repr=False,
         )
+        _ref_cache: dict[Any, Any] | None = field(
+            init=False,
+            default=None,
+            repr=False,
+            eq=False,
+        )
 
         def __init_subclass__(cls):
             warnings.warn(
@@ -289,6 +299,7 @@ def create(
                     registry = SPECIFICATIONS.combine(registry)
                 resource = specification.create_resource(self.schema)
                 self._resolver = registry.resolver_with_root(resource)
+                self._ref_cache = {}
 
             if self.schema is True or self.schema is False:
                 self._validators = []
@@ -426,6 +437,7 @@ def create(
                         specification.create_resource(schema),
                     )
                 evolved = self.evolve(schema=schema, _resolver=resolver)
+                evolved._ref_cache = self._ref_cache
 
             for k, v in applicable_validators(schema):
                 validator = evolved.VALIDATORS.get(k)
@@ -463,10 +475,33 @@ def create(
 
         def _validate_reference(self, ref, instance):
             if self._ref_resolver is None:
-                try:
-                    resolved = self._resolver.lookup(ref)
-                except referencing.exceptions.Unresolvable as err:
-                    raise exceptions._WrappedReferencingError(err) from err
+                resolver = self._resolver
+                cache = self._ref_cache
+                if cache is None:
+                    cache = self._ref_cache = {}
+                key = (resolver._base_uri, resolver._previous, ref)
+                resolved = cache.get(key)
+                if resolved is None:
+                    latest_registry = cache.get(_LATEST_REGISTRY)
+                    lookup_resolver = (
+                        _evolve(resolver, registry=latest_registry)
+                        if latest_registry is not None
+                        and latest_registry is not resolver._registry
+                        else resolver
+                    )
+                    try:
+                        resolved = lookup_resolver.lookup(ref)
+                    except referencing.exceptions.Unresolvable as err:
+                        raise exceptions._WrappedReferencingError(
+                            err,
+                        ) from err
+                    if (
+                        resolved.resolver._registry
+                        is not lookup_resolver._registry
+                    ):
+                        cache[_LATEST_REGISTRY] = resolved.resolver._registry
+                    if len(cache) < _MAX_REF_CACHE_SIZE:
+                        cache[key] = resolved
 
                 return self.descend(
                     instance,
