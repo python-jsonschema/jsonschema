@@ -13,7 +13,10 @@ fixtures resolve them lazily (only when a benchmark that uses them runs) via:
 
 from __future__ import annotations
 
+from collections import defaultdict
 from pathlib import Path
+from statistics import geometric_mean, median
+import json
 import os
 import shutil
 import subprocess
@@ -232,3 +235,263 @@ def max_docs(request) -> int:
     Return the configured per-schema instance cap for Sourcemeta.
     """
     return request.config.getoption("--max-docs")
+
+
+_CHANGE_THRESHOLD = 0.05
+_HIGH_JITTER_THRESHOLD = 0.15
+_MAX_SHOWN_SPEEDUPS = 10
+_MAX_SHOWN_NOISY = 5
+_TIME_UNITS = ((1.0, "s"), (1e-3, "ms"), (1e-6, "us"))
+
+
+@frozen
+class _Match:
+    name: str
+    group: str
+    base_median: float
+    curr_median: float
+    ratio: float
+    disjoint_iqr: bool
+
+
+def _format_duration(seconds: float) -> str:
+    for scale, unit in _TIME_UNITS:
+        if seconds >= scale:
+            precision = 3 if unit == "s" else 2
+            return f"{seconds / scale:.{precision}f} {unit}"
+    return f"{seconds * 1e9:.1f} ns"
+
+
+def _format_ratio(ratio: float) -> str:
+    if ratio >= 1.0:
+        return f"{ratio:.2f}x faster"
+    return f"{ratio:.2f}x ({1.0 / ratio:.2f}x slower)"
+
+
+def _baseline_commit_label(storage, path) -> str:
+    base_dir = getattr(storage, "path", None)
+    if base_dir is None:
+        return ""
+    try:
+        data = json.loads((Path(base_dir) / path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ""
+    commit_info = data.get("commit_info") or {}
+    sha = commit_info.get("id")
+    if not sha or sha == "unversioned":
+        return ""
+    dirty = "-dirty" if commit_info.get("dirty") else ""
+    return f" [{sha[:8]}{dirty}]"
+
+
+def _warn_if_high_jitter(terminalreporter, label: str, stats_pairs) -> None:
+    rel_iqrs = [iqr / med for iqr, med in stats_pairs if med > 0]
+    if not rel_iqrs:
+        return
+    med_jitter = median(rel_iqrs)
+    if med_jitter > _HIGH_JITTER_THRESHOLD:
+        high = sum(1 for r in rel_iqrs if r > _HIGH_JITTER_THRESHOLD)
+        terminalreporter.write_line(
+            f"WARNING: high {label} jitter "
+            f"(median IQR/median={med_jitter:.1%}, "
+            f"{high}/{len(rel_iqrs)} >{_HIGH_JITTER_THRESHOLD:.0%}); "
+            f"check thermal throttling or background load.",
+            yellow=True,
+            bold=True,
+        )
+
+
+def _format_bounds(ratios: list[float]) -> str:
+    if len(ratios) <= 1:
+        return ""
+    return f"  [min={min(ratios):.2f}x, max={max(ratios):.2f}x]"
+
+
+def _write_change_section(
+    terminalreporter,
+    title: str,
+    rows: list[_Match],
+    *,
+    is_speedup: bool,
+    limit: int | None = None,
+) -> None:
+    if not rows:
+        return
+    color = {"green": True} if is_speedup else {"red": True}
+    terminalreporter.write_line(f"{title} ({len(rows)}):", bold=True, **color)
+    shown = rows if limit is None else rows[:limit]
+    for m in shown:
+        factor = (
+            f"{m.ratio:.2f}x faster"
+            if is_speedup
+            else f"{1.0 / m.ratio:.2f}x slower"
+        )
+        terminalreporter.write_line(
+            f"  {m.name:<50} {_format_duration(m.base_median):>10} -> "
+            f"{_format_duration(m.curr_median):>10} ({factor})",
+            **color,
+        )
+    if limit is not None and len(rows) > limit:
+        terminalreporter.write_line(f"  ... and {len(rows) - limit} more")
+
+
+@pytest.hookimpl(trylast=True)
+def pytest_terminal_summary(terminalreporter):
+    """
+    Report geometric mean speedup, per-group rollups, jitter, and regressions.
+    """
+    bs = getattr(terminalreporter.config, "_benchmarksession", None)
+    if bs is None or bs.disabled or bs.quiet or not bs.benchmarks:
+        return
+
+    current = {
+        bench.fullname: bench
+        for bench in bs.benchmarks
+        if bench and bench.stats.median > 0
+    }
+    if not current:
+        return
+
+    _warn_if_high_jitter(
+        terminalreporter,
+        "current",
+        ((b.stats.iqr, b.stats.median) for b in current.values()),
+    )
+    if not bs.compared_mapping:
+        return
+
+    fast_cutoff = 1.0 + _CHANGE_THRESHOLD
+    slow_cutoff = 1.0 / fast_cutoff
+
+    for path, baseline_map in bs.compared_mapping.items():
+        matched: list[_Match] = []
+        by_group: dict[str, list[float]] = defaultdict(list)
+        base_jitter_pairs: list[tuple[float, float]] = []
+        param_mismatches: list[str] = []
+
+        for fullname, curr_bench in current.items():
+            saved = baseline_map.get(fullname)
+            if saved is None:
+                continue
+            base = saved["stats"]
+            base_median = base["median"]
+            if base_median <= 0:
+                continue
+            curr = curr_bench.stats
+            base_q1 = base.get("q1", base_median)
+            base_q3 = base.get("q3", base_median)
+            name = fullname.split("::", 1)[-1]
+            group = name.split("[", 1)[0]
+            ratio = base_median / curr.median
+            matched.append(
+                _Match(
+                    name=name,
+                    group=group,
+                    base_median=base_median,
+                    curr_median=curr.median,
+                    ratio=ratio,
+                    disjoint_iqr=curr.q3 < base_q1 or curr.q1 > base_q3,
+                ),
+            )
+            by_group[group].append(ratio)
+            base_jitter_pairs.append((base.get("iqr", 0.0), base_median))
+            if (curr_bench.extra_info or {}) != (
+                saved.get("extra_info") or {}
+            ):
+                param_mismatches.append(name)
+
+        commit_label = _baseline_commit_label(bs.storage, path)
+        terminalreporter.write_sep(
+            "-",
+            f"comparison summary vs {Path(path).name}{commit_label} (median)",
+        )
+        _warn_if_high_jitter(terminalreporter, "baseline", base_jitter_pairs)
+        if set(current) != set(baseline_map):
+            terminalreporter.write_line(
+                f"WARNING: selection mismatch "
+                f"(current={len(current)}, baseline={len(baseline_map)}, "
+                f"matched={len(matched)}); "
+                f"cross-benchmark JIT/cache state may differ.",
+                yellow=True,
+                bold=True,
+            )
+        if param_mismatches:
+            terminalreporter.write_line(
+                f"WARNING: extra_info differs on "
+                f"{len(param_mismatches)}/{len(matched)} benchmarks "
+                f"(e.g. {param_mismatches[0]}); workload may not match.",
+                yellow=True,
+                bold=True,
+            )
+        if not matched:
+            terminalreporter.write_line("No matching benchmarks to compare.")
+            continue
+
+        ratios = [m.ratio for m in matched]
+        overall = geometric_mean(ratios)
+        terminalreporter.write_line(
+            f"Overall geometric mean (n={len(ratios)}): "
+            f"{_format_ratio(overall)}{_format_bounds(ratios)}",
+            green=overall >= fast_cutoff,
+            red=overall <= slow_cutoff,
+            bold=True,
+        )
+
+        if len(by_group) > 1:
+            for group in sorted(by_group):
+                group_ratios = by_group[group]
+                ratio_text = _format_ratio(geometric_mean(group_ratios))
+                bounds = _format_bounds(group_ratios)
+                padded = f"{ratio_text:<22}" if bounds else ratio_text
+                terminalreporter.write_line(
+                    f"  {group:<28} (n={len(group_ratios):2d}): "
+                    f"{padded}{bounds}",
+                )
+
+        _write_change_section(
+            terminalreporter,
+            f"Regressions (>{_CHANGE_THRESHOLD:.0%} slower, disjoint IQR)",
+            sorted(
+                (
+                    m
+                    for m in matched
+                    if m.ratio < slow_cutoff and m.disjoint_iqr
+                ),
+                key=lambda m: m.ratio,
+            ),
+            is_speedup=False,
+        )
+        _write_change_section(
+            terminalreporter,
+            f"Speedups (>{_CHANGE_THRESHOLD:.0%} faster, disjoint IQR)",
+            sorted(
+                (
+                    m
+                    for m in matched
+                    if m.ratio > fast_cutoff and m.disjoint_iqr
+                ),
+                key=lambda m: m.ratio,
+                reverse=True,
+            ),
+            is_speedup=True,
+            limit=_MAX_SHOWN_SPEEDUPS,
+        )
+
+        noisy = [
+            m
+            for m in matched
+            if (m.ratio < slow_cutoff or m.ratio > fast_cutoff)
+            and not m.disjoint_iqr
+        ]
+        if noisy:
+            shown = ", ".join(m.name for m in noisy[:_MAX_SHOWN_NOISY])
+            extra = (
+                f", ... (+{len(noisy) - _MAX_SHOWN_NOISY})"
+                if len(noisy) > _MAX_SHOWN_NOISY
+                else ""
+            )
+            terminalreporter.write_line(
+                f"Noisy >{_CHANGE_THRESHOLD:.0%} shifts "
+                f"(overlapping IQR, {len(noisy)}): {shown}{extra}",
+                yellow=True,
+            )
