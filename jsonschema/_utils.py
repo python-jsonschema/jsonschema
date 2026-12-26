@@ -81,13 +81,24 @@ def find_additional_properties(instance, schema):
 
     Assumes ``instance`` is dict-like already.
     """
-    properties = schema.get("properties", {})
-    patterns = "|".join(schema.get("patternProperties", {}))
+    if not instance:
+        return
+    properties = schema.get("properties")
+    pattern_properties = schema.get("patternProperties")
+    search = None
     for property in instance:
-        if property not in properties:
-            if patterns and re.search(patterns, property):
+        if properties and property in properties:
+            continue
+        if pattern_properties:
+            if search is None:
+                patterns = "|".join(pattern_properties)
+                if not patterns:
+                    pattern_properties = None
+                else:
+                    search = re.compile(patterns).search
+            if search is not None and search(property):
                 continue
-            yield property
+        yield property
 
 
 def extras_msg(extras):

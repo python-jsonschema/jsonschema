@@ -31,11 +31,18 @@ def is_bool(checker, instance):
     return isinstance(instance, bool)
 
 
+_NON_NUMBER_TYPES = frozenset((str, dict, list, bool, type(None)))
+
+
 def is_integer(checker, instance):
     # bool inherits from int, so ensure bools aren't reported as ints
-    if isinstance(instance, bool):
-        return False
-    return isinstance(instance, int)
+    return isinstance(instance, int) and not isinstance(instance, bool)
+
+
+def _is_integer_draft6(checker, instance):
+    if isinstance(instance, int):
+        return not isinstance(instance, bool)
+    return isinstance(instance, float) and instance.is_integer()
 
 
 def is_null(checker, instance):
@@ -43,6 +50,11 @@ def is_null(checker, instance):
 
 
 def is_number(checker, instance):
+    t = type(instance)
+    if t is int or t is float:
+        return True
+    if t in _NON_NUMBER_TYPES:
+        return False
     # bool inherits from int, so ensure bools aren't reported as ints
     if isinstance(instance, bool):
         return False
@@ -87,6 +99,17 @@ class TypeChecker:
         str,
         Callable[[TypeChecker, Any], bool],
     ] = field(default=HashTrieMap(), converter=_typed_map_converter)
+    _type_checkers_dict: dict[
+        str,
+        Callable[[TypeChecker, Any], bool],
+    ] = field(init=False, repr=False, eq=False)
+
+    def __attrs_post_init__(self):
+        object.__setattr__(
+            self,
+            "_type_checkers_dict",
+            dict(self._type_checkers),
+        )
 
     def __repr__(self):
         types = ", ".join(repr(k) for k in sorted(self._type_checkers))
@@ -114,7 +137,7 @@ class TypeChecker:
 
         """
         try:
-            fn = self._type_checkers[type]
+            fn = self._type_checkers_dict[type]
         except KeyError:
             raise UndefinedTypeCheck(type) from None
 
@@ -195,10 +218,7 @@ draft3_type_checker = TypeChecker(
 draft4_type_checker = draft3_type_checker.remove("any")
 draft6_type_checker = draft4_type_checker.redefine(
     "integer",
-    lambda checker, instance: (
-        is_integer(checker, instance)
-        or (isinstance(instance, float) and instance.is_integer())
-    ),
+    _is_integer_draft6,
 )
 draft7_type_checker = draft6_type_checker
 draft201909_type_checker = draft7_type_checker

@@ -40,6 +40,7 @@ if TYPE_CHECKING:
 _UNSET = _utils.Unset()
 _LATEST_REGISTRY = object()
 _MAX_REF_CACHE_SIZE = 4096
+_TypeChecker = _types.TypeChecker
 
 _VALIDATORS: dict[str, Validator] = {}
 _META_SCHEMAS = _utils.URIDict()
@@ -511,6 +512,13 @@ def create(
                 raise error
 
         def is_type(self, instance, type):
+            if type_checkers is not None and self.TYPE_CHECKER is type_checker:
+                try:
+                    fn = type_checkers[type]
+                except KeyError:
+                    exc = exceptions.UnknownType(type, instance, self.schema)
+                    raise exc from None
+                return fn(type_checker, instance)
             try:
                 return self.TYPE_CHECKER.is_type(instance, type)
             except exceptions.UndefinedTypeCheck:
@@ -584,6 +592,11 @@ def create(
             return error is None
 
     _new = object.__new__
+    type_checkers = (
+        type_checker._type_checkers_dict
+        if type_checker.__class__ is _TypeChecker
+        else None
+    )
     spec_id_of = specification.id_of
     if specification is referencing.Specification.OPAQUE:
         id_key: str | None = None

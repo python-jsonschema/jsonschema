@@ -7,10 +7,17 @@ functions correctly at a more granular level.
 """
 
 from collections import namedtuple
+from decimal import Decimal
+from enum import IntEnum
+from fractions import Fraction
 from unittest import TestCase
 
 from jsonschema import ValidationError, _keywords
-from jsonschema._types import TypeChecker
+from jsonschema._types import (
+    TypeChecker,
+    draft4_type_checker,
+    draft6_type_checker,
+)
 from jsonschema.exceptions import UndefinedTypeCheck, UnknownType
 from jsonschema.validators import Draft202012Validator, extend
 
@@ -109,6 +116,40 @@ class TestTypeChecker(TestCase):
     def test_repr(self):
         checker = TypeChecker({"foo": is_namedtuple, "bar": is_namedtuple})
         self.assertEqual(repr(checker), "<TypeChecker types={'bar', 'foo'}>")
+
+    def test_hashable(self):
+        one = TypeChecker({"two": equals_2})
+        two = TypeChecker().redefine("two", equals_2)
+        self.assertEqual(one, two)
+        self.assertEqual(hash(one), hash(two))
+
+    def test_is_number_edge_cases(self):
+        class MyInt(IntEnum):
+            ONE = 1
+
+        for value in (0, 1, -3.5, Decimal("1.5"), Fraction(1, 2), MyInt.ONE):
+            self.assertTrue(
+                draft6_type_checker.is_type(value, "number"),
+                msg=f"Expected {value!r} to be a number",
+            )
+        for value in (True, False, "1", {}, [], None, object()):
+            self.assertFalse(
+                draft6_type_checker.is_type(value, "number"),
+                msg=f"Expected {value!r} not to be a number",
+            )
+
+    def test_is_integer_edge_cases(self):
+        class MyInt(IntEnum):
+            ONE = 1
+
+        for checker in (draft4_type_checker, draft6_type_checker):
+            self.assertTrue(checker.is_type(1, "integer"))
+            self.assertTrue(checker.is_type(MyInt.ONE, "integer"))
+            for value in (True, False, 1.5, "1", {}, [], None):
+                self.assertFalse(checker.is_type(value, "integer"))
+
+        self.assertFalse(draft4_type_checker.is_type(1.0, "integer"))
+        self.assertTrue(draft6_type_checker.is_type(1.0, "integer"))
 
 
 class TestCustomTypes(TestCase):
@@ -225,3 +266,30 @@ class TestCustomTypes(TestCase):
         with self.assertRaises(UnknownType) as e:
             Draft202012Validator({}).is_type(12, "some unknown type")
         self.assertIn("'some unknown type'", str(e.exception))
+
+    def test_custom_type_checker_subclass_used_by_validator(self):
+        calls = []
+
+        class TrackingTypeChecker(TypeChecker):
+            def is_type(self, instance, type):
+                calls.append((instance, type))
+                return super().is_type(instance, type)
+
+        CustomValidator = extend(
+            Draft202012Validator,
+            type_checker=TrackingTypeChecker({"integer": lambda _, x: x == 7}),
+        )
+        validator = CustomValidator({"type": "integer"})
+        self.assertTrue(validator.is_valid(7))
+        self.assertFalse(validator.is_valid(8))
+        self.assertEqual(calls, [(7, "integer"), (8, "integer")])
+
+    def test_enum_bool_int_none_and_str(self):
+        validator = Draft202012Validator({"enum": ["a", None, 1, False]})
+        self.assertTrue(validator.is_valid("a"))
+        self.assertTrue(validator.is_valid(None))
+        self.assertTrue(validator.is_valid(1))
+        self.assertTrue(validator.is_valid(False))
+        self.assertFalse(validator.is_valid("b"))
+        self.assertFalse(validator.is_valid(True))
+        self.assertFalse(validator.is_valid(0))

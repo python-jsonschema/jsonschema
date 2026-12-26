@@ -173,14 +173,27 @@ class _Error(Exception):
     def _set(
         self,
         type_checker: _types.TypeChecker | None = None,
+        validator: Any = _unset,
+        validator_value: Any = _unset,
+        instance: Any = _unset,
+        schema: Any = _unset,
         **kwargs: Any,
     ) -> None:
         if type_checker is not None and self._type_checker is _unset:
             self._type_checker = type_checker
+        if validator is not _unset and self.validator is _unset:
+            self.validator = validator
+        if validator_value is not _unset and self.validator_value is _unset:
+            self.validator_value = validator_value
+        if instance is not _unset and self.instance is _unset:
+            self.instance = instance
+        if schema is not _unset and self.schema is _unset:
+            self.schema = schema
 
-        for k, v in kwargs.items():
-            if getattr(self, k) is _unset:
-                setattr(self, k, v)
+        if kwargs:
+            for k, v in kwargs.items():
+                if getattr(self, k) is _unset:
+                    setattr(self, k, v)
 
     def _contents(self):
         attrs = (

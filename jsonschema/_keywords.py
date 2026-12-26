@@ -2,7 +2,6 @@ from fractions import Fraction
 import re
 
 from jsonschema._utils import (
-    ensure_list,
     equal,
     extras_msg,
     find_additional_properties,
@@ -14,12 +13,13 @@ from jsonschema.exceptions import FormatError, ValidationError
 
 
 def patternProperties(validator, patternProperties, instance, schema):
-    if not validator.is_type(instance, "object"):
+    if not validator.is_type(instance, "object") or not instance:
         return
 
     for pattern, subschema in patternProperties.items():
+        search = re.compile(pattern).search
         for k, v in instance.items():
-            if re.search(pattern, k):
+            if search(k):
                 yield from validator.descend(
                     v,
                     subschema,
@@ -37,7 +37,7 @@ def propertyNames(validator, propertyNames, instance, schema):
 
 
 def additionalProperties(validator, aP, instance, schema):
-    if not validator.is_type(instance, "object"):
+    if aP is True or not validator.is_type(instance, "object") or not instance:
         return
 
     extras = set(find_additional_properties(instance, schema))
@@ -268,8 +268,14 @@ def dependentSchemas(validator, dependentSchemas, instance, schema):
 
 
 def enum(validator, enums, instance, schema):
-    if all(not equal(each, instance) for each in enums):
-        yield ValidationError(f"{instance!r} is not one of {enums!r}")
+    if isinstance(instance, str) or instance is None:
+        if instance in enums:
+            return
+    else:
+        for each in enums:
+            if equal(each, instance):
+                return
+    yield ValidationError(f"{instance!r} is not one of {enums!r}")
 
 
 def ref(validator, ref, instance, schema):
@@ -281,11 +287,16 @@ def dynamicRef(validator, dynamicRef, instance, schema):
 
 
 def type(validator, types, instance, schema):
-    types = ensure_list(types)
+    if isinstance(types, str):
+        if not validator.is_type(instance, types):
+            yield ValidationError(f"{instance!r} is not of type {types!r}")
+        return
 
-    if not any(validator.is_type(instance, type) for type in types):
-        reprs = ", ".join(repr(type) for type in types)
-        yield ValidationError(f"{instance!r} is not of type {reprs}")
+    for each in types:
+        if validator.is_type(instance, each):
+            return
+    reprs = ", ".join(repr(each) for each in types)
+    yield ValidationError(f"{instance!r} is not of type {reprs}")
 
 
 def properties(validator, properties, instance, schema):
