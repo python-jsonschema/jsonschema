@@ -901,6 +901,36 @@ class TestValidationErrorDetails(TestCase):
 
         self.assertEqual(len(e2.context), 0)
 
+    def test_anyOf_and_oneOf_mixed_boolean_and_multi_error_context(self):
+        for keyword in ("anyOf", "oneOf"):
+            with self.subTest(keyword=keyword):
+                schema = {
+                    keyword: [
+                        False,
+                        {"minimum": 20, "multipleOf": 3},
+                        False,
+                    ],
+                }
+                validator = validators.Draft202012Validator(schema)
+                errors = list(validator.iter_errors(5))
+                self.assertEqual(len(errors), 1)
+                e = errors[0]
+                self.assertEqual(
+                    [(err.schema_path, err.validator) for err in e.context],
+                    [
+                        (deque([0]), None),
+                        (deque([1, "minimum"]), "minimum"),
+                        (deque([1, "multipleOf"]), "multipleOf"),
+                        (deque([2]), None),
+                    ],
+                )
+                for err in e.context:
+                    self.assertIs(err.parent, e)
+                    self.assertEqual(
+                        err.absolute_schema_path,
+                        deque([keyword, *err.schema_path]),
+                    )
+
     def test_type(self):
         instance = {"foo": 1}
         schema = {
@@ -2365,6 +2395,21 @@ class TestReferencing(TestCase):
             with self.assertRaises(referencing.exceptions.Unresolvable):
                 validator.validate(12)
         self.assertFalse(w)
+
+    def test_oneOf_subresource_in_subsequent_matching_branch(self):
+        schema = {
+            "oneOf": [
+                {"type": "integer"},
+                {
+                    "$id": "https://example.com/sub",
+                    "$defs": {"num": {"type": "number"}},
+                    "$ref": "#/$defs/num",
+                },
+            ],
+        }
+        validator = validators.Draft202012Validator(schema)
+        self.assertFalse(validator.is_valid(1))
+        self.assertTrue(validator.is_valid(1.5))
 
 
 class TestRefResolver(TestCase):

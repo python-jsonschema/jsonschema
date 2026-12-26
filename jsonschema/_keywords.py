@@ -335,39 +335,70 @@ def allOf(validator, allOf, instance, schema):
         yield from validator.descend(instance, subschema, schema_path=index)
 
 
-def anyOf(validator, anyOf, instance, schema):
+def _collect_branch_errors(validator, instance, failed):
     all_errors = []
+    for index, first_error, errs in failed:
+        if first_error is None:
+            all_errors.extend(
+                validator.descend(instance, False, schema_path=index),
+            )
+        else:
+            all_errors.append(first_error)
+            all_errors.extend(errs)
+    return all_errors
+
+
+def anyOf(validator, anyOf, instance, schema):
+    failed = []
     for index, subschema in enumerate(anyOf):
-        errs = list(validator.descend(instance, subschema, schema_path=index))
-        if not errs:
-            break
-        all_errors.extend(errs)
-    else:
-        yield ValidationError(
-            f"{instance!r} is not valid under any of the given schemas",
-            context=all_errors,
-        )
+        if subschema is True:
+            return
+        if subschema is False:
+            failed.append((index, None, None))
+            continue
+        errs = validator.descend(instance, subschema, schema_path=index)
+        first_error = next(errs, None)
+        if first_error is None:
+            return
+        failed.append((index, first_error, errs))
+
+    yield ValidationError(
+        f"{instance!r} is not valid under any of the given schemas",
+        context=_collect_branch_errors(validator, instance, failed),
+    )
 
 
 def oneOf(validator, oneOf, instance, schema):
     subschemas = enumerate(oneOf)
-    all_errors = []
+    failed = []
     for index, subschema in subschemas:
-        errs = list(validator.descend(instance, subschema, schema_path=index))
-        if not errs:
+        if subschema is True:
             first_valid = subschema
             break
-        all_errors.extend(errs)
+        if subschema is False:
+            failed.append((index, None, None))
+            continue
+        errs = validator.descend(instance, subschema, schema_path=index)
+        first_error = next(errs, None)
+        if first_error is None:
+            first_valid = subschema
+            break
+        failed.append((index, first_error, errs))
     else:
         yield ValidationError(
             f"{instance!r} is not valid under any of the given schemas",
-            context=all_errors,
+            context=_collect_branch_errors(validator, instance, failed),
         )
+        return
 
     more_valid = [
         each
         for _, each in subschemas
-        if validator.evolve(schema=each).is_valid(instance)
+        if each is True
+        or (
+            each is not False
+            and next(validator.descend(instance, each), None) is None
+        )
     ]
     if more_valid:
         more_valid.append(first_valid)
