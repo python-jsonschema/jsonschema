@@ -49,6 +49,7 @@ htmlcov/
 .coverage
 .coverage.*
 .cache
+.melpomene/
 nosetests.xml
 coverage.xml
 *.cover

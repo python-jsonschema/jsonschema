@@ -2,14 +2,9 @@
 Benchmarks for Python ``jsonschema`` APIs poorly covered by external suites.
 
 Covers ``iter_errors`` (15k errors), ``ErrorTree`` (3k errors),
-``best_match`` over nested ``oneOf`` contexts, ``FormatChecker`` (split
-cleanly between stdlib-backed formats and optional-extra formats), and
-one-shot ``jsonschema.validate``.
+``best_match`` over nested ``oneOf`` contexts, stdlib-backed
+``FormatChecker`` formats, and one-shot ``jsonschema.validate``.
 """
-
-from __future__ import annotations
-
-import pytest
 
 from jsonschema import Draft202012Validator, validate
 from jsonschema.exceptions import ErrorTree, best_match
@@ -97,21 +92,6 @@ UNION_INVALID = {
 
 STDLIB_FORMATS = ("uuid", "date", "email", "ipv4", "ipv6", "regex")
 
-EXTRAS_FORMATS = (
-    "date-time",
-    "time",
-    "uri",
-    "uri-reference",
-    "iri",
-    "iri-reference",
-    "hostname",
-    "idn-hostname",
-    "json-pointer",
-    "relative-json-pointer",
-    "uri-template",
-    "duration",
-)
-
 
 def _format_schema(formats: tuple[str, ...]):
     return {
@@ -182,135 +162,102 @@ def _make_stdlib_format_invalid(count: int):
     ]
 
 
-def _make_extras_format_valid(count: int):
-    return [
-        {
-            "date-time": (
-                f"2026-{(i % 12) + 1:02d}-{(i % 28) + 1:02d}"
-                f"T16:00:{i % 60:02d}Z"
-            ),
-            "time": f"{i % 24:02d}:{i % 60:02d}:00Z",
-            "uri": f"https://example.com/resource/{i}?a={i}",
-            "uri-reference": f"/resource/{i}#section-{i}",
-            "iri": f"https://example.com/caf\u00e9/{i}",
-            "iri-reference": f"/caf\u00e9/{i}#s",
-            "hostname": f"host-{i}.example.com",
-            "idn-hostname": f"caf\u00e9-{i}.example.com",
-            "json-pointer": f"/items/{i}/name",
-            "relative-json-pointer": f"{i % 5}/items/{i}",
-            "uri-template": f"https://example.com/users/{{id_{i}}}",
-            "duration": f"P{(i % 30) + 1}DT{i % 24}H",
-        }
-        for i in range(count)
-    ]
+def _count_errors(validator, instance) -> int:
+    return len(list(validator.iter_errors(instance)))
 
 
-def _make_extras_format_invalid(count: int):
-    return [
-        {
-            "date-time": f"not-a-timestamp-{i}",
-            "time": f"99:{i % 60:02d}:00",
-            "uri": f"://bad uri {i}",
-            "uri-reference": f"http://exa mple.com/{i}",
-            "iri": f"://bad iri {i}",
-            "iri-reference": f"http://exa mple.com/caf\u00e9/{i}",
-            "hostname": f"-bad_host_{i}-",
-            "idn-hostname": f"-bad_idn_{i}-",
-            "json-pointer": f"missing-leading-slash/{i}",
-            "relative-json-pointer": f"0{i + 1}/bad-leading-zero",
-            "uri-template": f"https://example.com/{{unclosed_{i}",
-            "duration": f"P{i}Q",
-        }
-        for i in range(count)
-    ]
+def _error_tree_len(errors) -> int:
+    return len(ErrorTree(errors))
 
 
-def bench_iter_errors(benchmark):
+def _best_match_validator(errors) -> str | None:
+    error = best_match(errors)
+    return None if error is None else error.validator
+
+
+def bench_iter_errors(b):
     """
     Benchmark collecting 15,000 errors via ``iter_errors``.
     """
+    if not b.selected(""):
+        return
     count = 5000
     errors_per_record = 3
     validator = Draft202012Validator(RECORDS_SCHEMA)
     instance = _make_records_invalid(count)
-    errors = benchmark(lambda: list(validator.iter_errors(instance)))
-    assert len(errors) == count * errors_per_record
+    b.case(
+        "",
+        _count_errors,
+        validator,
+        instance,
+        expect=count * errors_per_record,
+    )
 
 
-def bench_error_tree(benchmark):
+def bench_error_tree(b):
     """
     Benchmark building an ``ErrorTree`` over 3,000 errors.
     """
+    if not b.selected(""):
+        return
     count = 1000
     errors_per_record = 3
     validator = Draft202012Validator(RECORDS_SCHEMA)
     errors = list(validator.iter_errors(_make_records_invalid(count)))
-    tree = benchmark(ErrorTree, errors)
-    assert len(tree) == count * errors_per_record
+    b.case("", _error_tree_len, errors, expect=count * errors_per_record)
 
 
-def bench_best_match(benchmark):
+def bench_best_match(b):
     """
     Benchmark ``best_match`` over nested ``oneOf`` error contexts.
     """
+    if not b.selected(""):
+        return
     validator = Draft202012Validator(UNION_SCHEMA)
     errors = list(validator.iter_errors(UNION_INVALID))
-    error = benchmark(best_match, errors)
-    assert error is not None
-    assert error.validator == "minLength"
+    b.case("", _best_match_validator, errors, expect="minLength")
 
 
-@pytest.mark.parametrize("valid", [True, False], ids=["valid", "invalid"])
-def bench_format_stdlib(benchmark, valid):
+def bench_format_stdlib(b):
     """
     Benchmark stdlib-backed ``FormatChecker`` formats.
     """
+    want_valid = b.selected("valid")
+    want_invalid = b.selected("invalid")
+    if not (want_valid or want_invalid):
+        return
     count = 100
     validator = Draft202012Validator(
         _format_schema(STDLIB_FORMATS),
         format_checker=Draft202012Validator.FORMAT_CHECKER,
     )
-    benchmark.extra_info["format_checkers"] = sorted(STDLIB_FORMATS)
-    if valid:
+    extra_info = {"format_checkers": sorted(STDLIB_FORMATS)}
+    if want_valid:
         instance = _make_stdlib_format_valid(count)
-        assert benchmark(validator.is_valid, instance)
-    else:
+        b.case(
+            "valid",
+            validator.is_valid,
+            instance,
+            expect=True,
+            extra_info=extra_info,
+        )
+    if want_invalid:
         instance = _make_stdlib_format_invalid(count)
-        errors = benchmark(lambda: list(validator.iter_errors(instance)))
-        assert len(errors) == count * len(STDLIB_FORMATS)
-
-
-@pytest.mark.parametrize("valid", [True, False], ids=["valid", "invalid"])
-def bench_format_extras(benchmark, valid):
-    """
-    Benchmark optional-extra ``FormatChecker`` formats.
-    """
-    registered = Draft202012Validator.FORMAT_CHECKER.checkers
-    missing = [fmt for fmt in EXTRAS_FORMATS if fmt not in registered]
-    if missing:
-        pytest.skip(
-            "requires --extra=format or --extra=format-nongpl "
-            f"(missing: {', '.join(missing)})",
+        b.case(
+            "invalid",
+            _count_errors,
+            validator,
+            instance,
+            expect=count * len(STDLIB_FORMATS),
+            extra_info=extra_info,
         )
 
-    count = 100
-    validator = Draft202012Validator(
-        _format_schema(EXTRAS_FORMATS),
-        format_checker=Draft202012Validator.FORMAT_CHECKER,
-    )
-    benchmark.extra_info["format_checkers"] = sorted(EXTRAS_FORMATS)
-    if valid:
-        instance = _make_extras_format_valid(count)
-        assert benchmark(validator.is_valid, instance)
-    else:
-        instance = _make_extras_format_invalid(count)
-        errors = benchmark(lambda: list(validator.iter_errors(instance)))
-        assert len(errors) == count * len(EXTRAS_FORMATS)
 
-
-def bench_validate_oneshot(benchmark):
+def bench_validate_oneshot(b):
     """
     Benchmark one-shot ``jsonschema.validate`` (including metaschema).
     """
+    if not b.selected(""):
+        return
     instance = _make_records_valid(50)
-    benchmark(validate, instance, RECORDS_SCHEMA)
+    b.case("", validate, instance, RECORDS_SCHEMA, expect=None)

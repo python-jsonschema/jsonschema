@@ -7,7 +7,6 @@ import nox
 ROOT = Path(__file__).parent
 PACKAGE = ROOT / "jsonschema"
 TYPING_TESTS = ROOT / "jsonschema" / "tests" / "typing"
-BENCHMARKS = PACKAGE / "benchmarks"
 PYPROJECT = ROOT / "pyproject.toml"
 CHANGELOG = ROOT / "CHANGELOG.rst"
 DOCS = ROOT / "docs"
@@ -29,9 +28,6 @@ SUPPORTED = [
     "3.15",
 ]
 LATEST_STABLE = SUPPORTED[-1].removesuffix("t")
-LATEST_PYPY = next(
-    python for python in reversed(SUPPORTED) if python.startswith("pypy")
-)
 
 nox.options.default_venv_backend = "uv"
 nox.options.sessions = []
@@ -221,90 +217,3 @@ def docs_style(session):
         "pygments-github-lexers",
     )
     session.run("python", "-m", "doc8", "--config", PYPROJECT, DOCS)
-
-
-def _extract_bench_extra(
-    session,
-    posargs: list[str],
-) -> tuple[str | None, list[str]]:
-    extra_name = None
-    remaining: list[str] = []
-    it = iter(posargs)
-    for arg in it:
-        if arg == "--":
-            remaining.append(arg)
-            remaining.extend(it)
-            break
-        if arg == "--extra":
-            try:
-                extra_name = next(it)
-            except StopIteration:
-                choices = ", ".join(_EXTRAS)
-                session.error(f"--extra requires a value ({choices})")
-        elif arg.startswith("--extra="):
-            extra_name = arg.split("=", 1)[1]
-        else:
-            remaining.append(arg)
-
-    if extra_name is not None and extra_name not in _EXTRAS:
-        choices = ", ".join(_EXTRAS)
-        session.error(
-            f"Unknown --extra {extra_name!r} (expected one of: {choices})",
-        )
-    return _EXTRAS.get(extra_name), remaining
-
-
-def _is_benchmark_target(arg: str) -> bool:
-    if arg.startswith("-"):
-        return False
-    candidate = Path(arg.split("::", 1)[0])
-    return candidate.resolve().is_relative_to(BENCHMARKS.resolve())
-
-
-def _run_bench(session):
-    extra, args = _extract_bench_extra(session, list(session.posargs))
-    install(session, "benchmarks", extra=extra)
-    targets = (
-        ()
-        if any(_is_benchmark_target(a) for a in args)
-        else (str(BENCHMARKS),)
-    )
-    session.run(
-        "pytest",
-        "-c",
-        str(BENCHMARKS / "pytest.ini"),
-        "-o",
-        f"cache_dir={ROOT / '.cache' / 'benchmarks' / 'pytest_cache'}",
-        *targets,
-        *args,
-    )
-
-
-@session(default=False, name="bench-cpython", python=LATEST_STABLE)
-def bench_cpython(session):
-    """
-    Run performance benchmarks on the latest stable CPython.
-
-    Forwards arguments to ``pytest`` / ``pytest-benchmark`` (running all
-    benchmarks under ``jsonschema/benchmarks`` by default). Pass
-    ``--extra=format`` or ``--extra=format-nongpl`` to install format extras,
-    ``-k <expr>`` to filter, ``--benchmark-save=<name>`` /
-    ``--benchmark-compare=<name>`` to save and compare baselines, or
-    ``--benchmark-disable`` to run as a fast correctness check.
-    """
-    _run_bench(session)
-
-
-@session(default=False, name="bench-pypy", python=LATEST_PYPY)
-def bench_pypy(session):
-    """
-    Run performance benchmarks on the latest supported PyPy.
-
-    Forwards arguments to ``pytest`` / ``pytest-benchmark`` (running all
-    benchmarks under ``jsonschema/benchmarks`` by default). Pass
-    ``--extra=format`` or ``--extra=format-nongpl`` to install format extras,
-    ``-k <expr>`` to filter, ``--benchmark-save=<name>`` /
-    ``--benchmark-compare=<name>`` to save and compare baselines, or
-    ``--benchmark-disable`` to run as a fast correctness check.
-    """
-    _run_bench(session)

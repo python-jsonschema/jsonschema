@@ -4,15 +4,24 @@ Benchmarks for schemas containing many unrecognized (non-validator) keywords.
 Guards that unknown keywords are filtered out once ahead of time.
 """
 
-import pytest
-
 from jsonschema import Draft202012Validator
 
 NUM_USELESS = 100_000
 
+CASES = (
+    ("beginning", 42, False),
+    ("middle", "foo", False),
+    ("end", 12, False),
+    ("valid", 3737, True),
+)
 
-@pytest.fixture(scope="module")
-def validator():
+
+def bench_useless_keywords(b):
+    """
+    Benchmark validation against a schema with 100k unknown keywords.
+    """
+    if not any(b.selected(name) for name, _, _ in CASES):
+        return
     half = NUM_USELESS // 2
     schema = dict(
         [
@@ -23,20 +32,7 @@ def validator():
             ("minimum", 37),
         ],
     )
-    return Draft202012Validator(schema)
-
-
-@pytest.mark.parametrize(
-    ("instance", "expected"),
-    [
-        pytest.param(42, False, id="beginning"),
-        pytest.param("foo", False, id="middle"),
-        pytest.param(12, False, id="end"),
-        pytest.param(3737, True, id="valid"),
-    ],
-)
-def bench_useless_keywords(benchmark, validator, instance, expected):
-    """
-    Benchmark validation against a schema with 100k unknown keywords.
-    """
-    assert benchmark(validator.is_valid, instance) is expected
+    validator = Draft202012Validator(schema)
+    for name, instance, expected in CASES:
+        if b.selected(name):
+            b.case(name, validator.is_valid, instance, expect=expected)

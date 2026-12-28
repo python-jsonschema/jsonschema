@@ -10,24 +10,13 @@ OpenAPI 3.1 (Petstore), Recursive (nested ``oneOf``), Wide Object (1,000
 properties), and Fast.
 """
 
-from __future__ import annotations
-
-from typing import TYPE_CHECKING
-import json
+from collections.abc import Callable
+from typing import Any
 
 from attrs import frozen
-import pytest
 
+from jsonschema.benchmarks._suites import jsonschema_rs_data, load_json
 from jsonschema.validators import validator_for
-
-if TYPE_CHECKING:
-    from collections.abc import Callable
-    from pathlib import Path
-    from typing import Any
-
-
-def _load_json(path: Path) -> Any:
-    return json.loads(path.read_text(encoding="utf-8"))
 
 
 def _invalidate_kubernetes(doc: dict[str, Any]) -> dict[str, Any]:
@@ -120,52 +109,61 @@ VALIDATION_CASES: tuple[_ValidationCase, ...] = (
 )
 
 
-@pytest.mark.parametrize(
-    "case",
-    VALIDATION_CASES,
-    ids=[case.id for case in VALIDATION_CASES],
-)
-def bench_is_valid(benchmark, jsonschema_rs_data, case):
+def bench_is_valid(b):
     """
     Benchmark ``Validator.is_valid`` on real-world payloads.
     """
-    schema = _load_json(jsonschema_rs_data.path / case.schema_file)
-    instance = _load_json(jsonschema_rs_data.path / case.instance_file)
-    if case.transform is not None:
-        instance = case.transform(instance)
-    validator = validator_for(schema)(schema)
-    if jsonschema_rs_data.commit is not None:
-        benchmark.extra_info["suite_commit"] = jsonschema_rs_data.commit
-    assert benchmark(validator.is_valid, instance) is case.expected
+    selected = [case for case in VALIDATION_CASES if b.selected(case.id)]
+    if not selected:
+        return
+    data = jsonschema_rs_data(b.args)
+    extra_info = {"suite_commit": data.commit} if data.commit else None
+    for case in selected:
+        schema = load_json(data.path / case.schema_file)
+        instance = load_json(data.path / case.instance_file)
+        if case.transform is not None:
+            instance = case.transform(instance)
+        validator = validator_for(schema)(schema)
+        b.case(
+            case.id,
+            validator.is_valid,
+            instance,
+            expect=case.expected,
+            extra_info=extra_info,
+        )
 
 
-@pytest.mark.parametrize(
-    ("name", "schema_file"),
-    SCHEMA_CASES,
-    ids=[name for name, _ in SCHEMA_CASES],
-)
-def bench_create(benchmark, jsonschema_rs_data, name, schema_file):
+def bench_create(b):
     """
     Benchmark ``Validator(schema)`` instantiation.
     """
-    schema = _load_json(jsonschema_rs_data.path / schema_file)
-    cls = validator_for(schema)
-    if jsonschema_rs_data.commit is not None:
-        benchmark.extra_info["suite_commit"] = jsonschema_rs_data.commit
-    benchmark(cls, schema)
+    selected = [(n, f) for n, f in SCHEMA_CASES if b.selected(n)]
+    if not selected:
+        return
+    data = jsonschema_rs_data(b.args)
+    extra_info = {"suite_commit": data.commit} if data.commit else None
+    for name, schema_file in selected:
+        schema = load_json(data.path / schema_file)
+        cls = validator_for(schema)
+        b.case(name, cls, schema, extra_info=extra_info)
 
 
-@pytest.mark.parametrize(
-    ("name", "schema_file"),
-    SCHEMA_CASES,
-    ids=[name for name, _ in SCHEMA_CASES],
-)
-def bench_check_schema(benchmark, jsonschema_rs_data, name, schema_file):
+def bench_check_schema(b):
     """
     Benchmark ``Validator.check_schema`` against each real-world schema.
     """
-    schema = _load_json(jsonschema_rs_data.path / schema_file)
-    cls = validator_for(schema)
-    if jsonschema_rs_data.commit is not None:
-        benchmark.extra_info["suite_commit"] = jsonschema_rs_data.commit
-    benchmark(cls.check_schema, schema)
+    selected = [(n, f) for n, f in SCHEMA_CASES if b.selected(n)]
+    if not selected:
+        return
+    data = jsonschema_rs_data(b.args)
+    extra_info = {"suite_commit": data.commit} if data.commit else None
+    for name, schema_file in selected:
+        schema = load_json(data.path / schema_file)
+        cls = validator_for(schema)
+        b.case(
+            name,
+            cls.check_schema,
+            schema,
+            expect=None,
+            extra_info=extra_info,
+        )

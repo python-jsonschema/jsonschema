@@ -4,10 +4,7 @@ Benchmarks for applicators containing many redundant or boolean subschemas.
 Signals a possible optimization to simplify such schemas ahead of time.
 """
 
-from __future__ import annotations
-
 from attrs import frozen
-import pytest
 
 from jsonschema import Draft202012Validator as Validator
 
@@ -62,10 +59,17 @@ CASES: tuple[_Case, ...] = (
 )
 
 
-@pytest.mark.parametrize("case", CASES, ids=[case.id for case in CASES])
-def bench_useless_applicators(benchmark, case):
+def bench_useless_applicators(b):
     """
     Benchmark applicators padded with redundant or boolean subschemas.
     """
-    validator = Validator(_make_schema(case.group, case.applicator))
-    assert benchmark(validator.is_valid, case.instance) is case.expected
+    for case in CASES:
+        if not b.selected(case.id):
+            continue
+        validator = Validator(_make_schema(case.group, case.applicator))
+        b.case(
+            case.id,
+            validator.is_valid,
+            case.instance,
+            expect=case.expected,
+        )

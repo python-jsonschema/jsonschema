@@ -1,0 +1,53 @@
+build_cmd = false
+share_caches = true
+owned_prefixes = ["jsonschema/", "!jsonschema/benchmarks/"]
+
+[env]
+JSONSCHEMA_BENCHMARK_CACHE = "${JSONSCHEMA_BENCHMARK_CACHE:-{repo_root}/.cache/benchmarks}"
+
+[uv]
+groups = ["test"]
+
+[runtimes]
+cpython    = "uv:3.15+gil"
+cpython-ft = "uv:3.15t"
+pypy       = "uv:pypy3.12"
+
+[objectives]
+rope_percent = 1.0
+max_regression_percent = 2.0
+layout_floor_percent = 0.0
+max_memory_regression_pct = 25.0
+blocks = 32
+
+[[benchmarks]]
+id = "suite"
+command = "{runtime} {py_suite} jsonschema/benchmarks"
+runtimes = ["cpython", "pypy"]
+suite = true
+timeout_seconds = 600
+
+[[benchmarks]]
+id = "formats"
+command = "{runtime} {py_suite} jsonschema/benchmarks/bench_format_extras.py"
+suite = true
+
+[benchmarks.matrix]
+runtime = ["cpython", "pypy"]
+extras  = [["format"], ["format-nongpl"]]
+
+[[benchmarks]]
+id = "nested-scaling"
+command = "{runtime} jsonschema/benchmarks/bench_nested_schemas.py {input}"
+scales = [1, 4, 7, 10]
+runtimes = ["cpython", "pypy"]
+
+[[benchmarks]]
+id = "import"
+command = "{runtime} -c 'import jsonschema'"
+runtimes = ["cpython", "pypy"]
+
+[[verify]]
+name = "tests"
+command = "{runtime} -m virtue jsonschema"
+timeout_seconds = 300

@@ -2,11 +2,16 @@
 Validating highly nested schemas shouldn't cause exponential time blowups.
 
 See https://github.com/python-jsonschema/jsonschema/issues/1097.
+
+Can also be invoked via ``mel scale``::
+
+    mel scale --bench nested-scaling --runtime cpython
 """
 
 from itertools import cycle
-
-import pytest
+import os
+import sys
+import time
 
 from jsonschema.validators import validator_for
 
@@ -27,6 +32,8 @@ METASCHEMAISH = {
     "unevaluatedProperties": False,
 }
 
+LEVELS = (1, 4, 7, 10)
+
 
 def nested_schema(levels: int):
     """
@@ -39,15 +46,43 @@ def nested_schema(levels: int):
     return schema
 
 
-@pytest.fixture(scope="module")
-def validator():
-    return validator_for(METASCHEMAISH)(METASCHEMAISH)
-
-
-@pytest.mark.parametrize("levels", [1, 4, 7, 10])
-def bench_nested_schema(benchmark, validator, levels):
+def bench_nested_schema(b):
     """
     Benchmark ``unevaluatedProperties`` scaling with schema nesting.
     """
+    selected = [levels for levels in LEVELS if b.selected(str(levels))]
+    if not selected:
+        return
+    validator = validator_for(METASCHEMAISH)(METASCHEMAISH)
+    for levels in selected:
+        schema = nested_schema(levels)
+        b.case(str(levels), validator.is_valid, schema, expect=True)
+
+
+def _main() -> None:
+    levels = int(sys.argv[1])
+    validator = validator_for(METASCHEMAISH)(METASCHEMAISH)
     schema = nested_schema(levels)
-    assert benchmark(validator.is_valid, schema)
+    warm_schema = nested_schema(min(levels, 2))
+    if sys.implementation.name == "pypy":
+        deadline = time.monotonic() + 1.0
+        for _ in range(2000):
+            validator.is_valid(warm_schema)
+            if time.monotonic() >= deadline:
+                break
+    else:
+        validator.is_valid(warm_schema)
+    fd = int(os.environ.get("MEL_TIMING_FD", "-1"))
+    if fd >= 0:
+        os.write(fd, b"READY\n")
+    valid = validator.is_valid(schema)
+    if fd >= 0:
+        os.write(fd, b"DONE\n")
+    if not valid:
+        raise AssertionError(
+            f"expected nested_schema({levels}) to be valid",
+        )
+
+
+if __name__ == "__main__":
+    _main()

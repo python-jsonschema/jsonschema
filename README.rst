@@ -108,14 +108,17 @@ The tests live in the ``jsonschema.tests`` package.
 Benchmarks
 ----------
 
-``jsonschema``'s benchmarks make use of `pytest-benchmark <https://pytest-benchmark.readthedocs.io>`_.
+``jsonschema``'s benchmarks make use of `Melpomene <https://github.com/Julian/Melpomene>`_ (``mel``),
+which provisions Python environments via ``uv`` from ``melpomene.toml``.
 Running them can be done via::
 
-      $ nox -s bench-cpython
+      $ mel compare
 
-or on PyPy via::
+or for a specific runtime (and optional extras) via::
 
-      $ nox -s bench-pypy
+      $ mel compare --runtime cpython
+      $ mel compare --runtime cpython --extra format
+      $ mel compare --runtime pypy
 
 
 Community
