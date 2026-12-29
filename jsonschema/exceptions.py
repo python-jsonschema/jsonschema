@@ -5,6 +5,7 @@ Validation errors, and some surrounding helpers.
 from __future__ import annotations
 
 from collections import defaultdict, deque
+from functools import cached_property
 from pprint import pformat
 from textwrap import dedent, indent
 from typing import TYPE_CHECKING, Any, ClassVar
@@ -53,9 +54,26 @@ def __getattr__(name):
     raise AttributeError(f"module {__name__} has no attribute {name}")
 
 
+def _lazy_path(attr: str, alias: str) -> cached_property[deque[str | int]]:
+    def get(self: _Error) -> deque[str | int]:
+        raw = getattr(self, attr)
+        if not isinstance(raw, deque):
+            raw = deque(reversed(raw)) if raw is not None else deque()
+            setattr(self, attr, raw)
+        setattr(self, alias, raw)
+        return raw
+
+    return cached_property(get)
+
+
 class _Error(Exception):
     _word_for_schema_in_error_message: ClassVar[str]
     _word_for_instance_in_error_message: ClassVar[str]
+
+    path = _lazy_path("_path", "relative_path")
+    relative_path = _lazy_path("_path", "path")
+    schema_path = _lazy_path("_schema_path", "relative_schema_path")
+    relative_schema_path = _lazy_path("_schema_path", "schema_path")
 
     def __init__(
         self,
@@ -84,8 +102,14 @@ class _Error(Exception):
             parent,
         )
         self.message = message
-        self.path = self.relative_path = deque(path)
-        self.schema_path = self.relative_schema_path = deque(schema_path)
+        self._path: list[str | int] | deque[str | int] | None = None
+        if path:
+            self.path = self.relative_path = self._path = deque(path)
+        self._schema_path: list[str | int] | deque[str | int] | None = None
+        if schema_path:
+            self.schema_path = self.relative_schema_path = (
+                self._schema_path
+            ) = deque(schema_path)
         self.context = list(context)
         self.cause = self.__cause__ = cause
         self.validator = validator

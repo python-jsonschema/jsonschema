@@ -38,6 +38,18 @@ if TYPE_CHECKING:
     from jsonschema.protocols import Validator
 
 _UNSET = _utils.Unset()
+
+
+def _prepend(path, elem):
+    if path is None:
+        return [elem]
+    if type(path) is list:
+        path.append(elem)
+    else:
+        path.appendleft(elem)
+    return path
+
+
 _LATEST_REGISTRY = object()
 _MAX_REF_CACHE_SIZE = 4096
 _TypeChecker = _types.TypeChecker
@@ -412,7 +424,7 @@ def create(
                         type_checker=self.TYPE_CHECKER,
                     )
                     if k not in {"if", "$ref"}:
-                        error.schema_path.appendleft(k)
+                        error._schema_path = _prepend(error._schema_path, k)
                     yield error
 
         def descend(
@@ -500,11 +512,14 @@ def create(
                         type_checker=evolved.TYPE_CHECKER,
                     )
                     if k not in {"if", "$ref"}:
-                        error.schema_path.appendleft(k)
+                        error._schema_path = _prepend(error._schema_path, k)
                     if path is not None:
-                        error.path.appendleft(path)
+                        error._path = _prepend(error._path, path)
                     if schema_path is not None:
-                        error.schema_path.appendleft(schema_path)
+                        error._schema_path = _prepend(
+                            error._schema_path,
+                            schema_path,
+                        )
                     yield error
 
         def validate(self, *args, **kwargs):

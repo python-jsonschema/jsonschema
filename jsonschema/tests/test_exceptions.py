@@ -1,4 +1,6 @@
+from collections import deque
 from unittest import TestCase
+import pickle
 import textwrap
 
 import jsonpath_ng
@@ -947,6 +949,37 @@ class TestErrorInitReprStr(TestCase):
             """,
             path=[0, "a"],
             schema_path=["items", 0, 1],
+        )
+
+    def test_lazy_path_aliases_and_pickle(self):
+        schema = {"properties": {"a": {"items": {"type": "string"}}}}
+        errors = list(_LATEST_VERSION(schema).iter_errors({"a": [1, 2]}))
+        first, second = errors
+
+        # Access path / schema_path first on one error, relative_* first on
+        # the other; both aliases must return the exact same deque.
+        self.assertEqual(first.path, deque(["a", 0]))
+        self.assertIs(first.path, first.relative_path)
+        self.assertEqual(
+            first.schema_path,
+            deque(["properties", "a", "items", "type"]),
+        )
+        self.assertIs(first.schema_path, first.relative_schema_path)
+
+        # Pickle before materializing on second, and after on first.
+        unpickled_first = pickle.loads(pickle.dumps(first))
+        unpickled_second = pickle.loads(pickle.dumps(second))
+        self.assertEqual(unpickled_first.path, deque(["a", 0]))
+        self.assertIs(unpickled_first.path, unpickled_first.relative_path)
+        self.assertEqual(unpickled_second.relative_path, deque(["a", 1]))
+        self.assertIs(unpickled_second.path, unpickled_second.relative_path)
+        self.assertEqual(
+            unpickled_second.relative_schema_path,
+            deque(["properties", "a", "items", "type"]),
+        )
+        self.assertIs(
+            unpickled_second.schema_path,
+            unpickled_second.relative_schema_path,
         )
 
     def test_uses_pprint(self):
